@@ -1,0 +1,234 @@
+import speech_recognition as sr
+import pyttsx3
+import os
+import subprocess
+import webbrowser
+import datetime
+import json
+import threading
+import time
+from pathlib import Path
+import cv2
+import pyautogui
+import psutil
+
+class JARVISAssistant:
+    def __init__(self):
+        # Initialize speech recognition and text-to-speech
+        self.recognizer = sr.Recognizer()
+        self.microphone = sr.Microphone()
+        self.tts_engine = pyttsx3.init()
+        
+        # Configure TTS voice
+        voices = self.tts_engine.getProperty('voices')
+        if voices:
+            # Try to use a male voice if available
+            for voice in voices:
+                if 'male' in voice.name.lower() or 'david' in voice.name.lower():
+                    self.tts_engine.setProperty('voice', voice.id)
+                    break
+        
+        # Set speech rate and volume
+        self.tts_engine.setProperty('rate', 180)
+        self.tts_engine.setProperty('volume', 0.9)
+        
+        # Wake word
+        self.wake_word = "jarvis"
+        
+        # Load configuration
+        self.config = self.load_config()
+        
+        # Initialize components
+        self.is_listening = False
+        self.is_active = True
+        
+        print("JARVIS Assistant initialized successfully!")
+        self.speak("JARVIS online. How may I assist you today?")
+    
+    def load_config(self):
+        """Load configuration from file"""
+        config_file = "jarvis_config.json"
+        default_config = {
+            "file_paths": {
+                "documents": str(Path.home() / "Documents"),
+                "downloads": str(Path.home() / "Downloads"),
+                "desktop": str(Path.home() / "Desktop"),
+                "music": str(Path.home() / "Music"),
+                "videos": str(Path.home() / "Videos"),
+                "pictures": str(Path.home() / "Pictures")
+            },
+            "applications": {
+                "notepad": "notepad.exe",
+                "calculator": "calc.exe",
+                "word": "winword.exe",
+                "excel": "excel.exe",
+                "powerpoint": "powerpnt.exe",
+                "browser": "chrome.exe",
+                "camera": "microsoft.windows.camera:"
+            }
+        }
+        
+        try:
+            if os.path.exists(config_file):
+                with open(config_file, 'r') as f:
+                    return json.load(f)
+            else:
+                # Create default config file
+                with open(config_file, 'w') as f:
+                    json.dump(default_config, f, indent=4)
+                return default_config
+        except Exception as e:
+            print(f"Error loading config: {e}")
+            return default_config
+    
+    def speak(self, text):
+        """Convert text to speech"""
+        print(f"JARVIS: {text}")
+        self.tts_engine.say(text)
+        self.tts_engine.runAndWait()
+    
+    def listen(self):
+        """Listen for voice commands"""
+        try:
+            with self.microphone as source:
+                print("Listening...")
+                # Adjust for ambient noise
+                self.recognizer.adjust_for_ambient_noise(source, duration=0.5)
+                
+                # Listen for audio with timeout
+                audio = self.recognizer.listen(source, timeout=5, phrase_time_limit=10)
+                
+                print("Processing...")
+                # Recognize speech using Google's speech recognition
+                command = self.recognizer.recognize_google(audio).lower()
+                print(f"You said: {command}")
+                return command
+                
+        except sr.WaitTimeoutError:
+            return ""
+        except sr.UnknownValueError:
+            print("Could not understand audio")
+            return ""
+        except sr.RequestError as e:
+            print(f"Error with speech recognition: {e}")
+            return ""
+    
+    def wake_word_detection(self):
+        """Continuously listen for wake word"""
+        while self.is_active:
+            try:
+                with self.microphone as source:
+                    self.recognizer.adjust_for_ambient_noise(source, duration=0.5)
+                    audio = self.recognizer.listen(source, timeout=1, phrase_time_limit=3)
+                    
+                try:
+                    command = self.recognizer.recognize_google(audio).lower()
+                    if self.wake_word in command:
+                        print("Wake word detected!")
+                        self.speak("Yes, how can I help you?")
+                        self.process_commands()
+                except sr.UnknownValueError:
+                    pass  # Ignore unrecognized speech
+                    
+            except sr.WaitTimeoutError:
+                pass  # Continue listening
+            except Exception as e:
+                print(f"Wake word detection error: {e}")
+                time.sleep(1)
+    
+    def process_commands(self):
+        """Process voice commands after wake word"""
+        timeout_count = 0
+        max_timeout = 3
+        
+        while timeout_count < max_timeout:
+            command = self.listen()
+            
+            if command:
+                timeout_count = 0  # Reset timeout counter
+                
+                if self.handle_command(command):
+                    break  # Exit command processing
+            else:
+                timeout_count += 1
+                if timeout_count < max_timeout:
+                    self.speak("I didn't catch that. Could you repeat?")
+        
+        if timeout_count >= max_timeout:
+            self.speak("I'll go back to standby mode.")
+    
+    def handle_command(self, command):
+        """Handle different voice commands"""
+        command = command.lower().strip()
+        
+        # Exit commands
+        if any(word in command for word in ['exit', 'quit', 'goodbye', 'stop']):
+            self.speak("Goodbye! JARVIS going offline.")
+            self.is_active = False
+            return True
+        
+        # Sleep command
+        elif any(word in command for word in ['sleep', 'standby', 'that\'s all']):
+            self.speak("Going to standby mode.")
+            return True
+        
+        # Time commands
+        elif 'time' in command:
+            self.tell_time()
+        
+        # Date commands
+        elif 'date' in command:
+            self.tell_date()
+        
+        # File operations
+        elif 'open file' in command or 'find file' in command:
+            self.open_file_by_name(command)
+        
+        # Application commands
+        elif 'open' in command:
+            self.open_application(command)
+        
+        # Camera commands
+        elif 'camera' in command or 'photo' in command:
+            self.open_camera()
+        
+        # System commands
+        elif 'system' in command:
+            self.system_info()
+        
+        # Weather (placeholder)
+        elif 'weather' in command:
+            self.speak("Weather functionality requires internet connection. This is an offline assistant.")
+        
+        # Unknown command
+        else:
+            self.speak("I'm not sure how to help with that. Try saying 'open camera', 'what time is it', or 'open file name'.")
+        
+        return False
+    
+    def tell_time(self):
+        """Tell current time"""
+        current_time = datetime.datetime.now().strftime("%I:%M %p")
+        self.speak(f"The current time is {current_time}")
+    
+    def tell_date(self):
+        """Tell current date"""
+        current_date = datetime.datetime.now().strftime("%A, %B %d, %Y")
+        self.speak(f"Today is {current_date}")
+    
+    def run(self):
+        """Main execution loop"""
+        print("JARVIS is now listening for the wake word 'JARVIS'...")
+        self.speak("JARVIS ready for commands. Say 'JARVIS' to activate.")
+        
+        try:
+            self.wake_word_detection()
+        except KeyboardInterrupt:
+            print("\nShutting down JARVIS...")
+            self.speak("JARVIS shutting down.")
+            self.is_active = False
+
+if __name__ == "__main__":
+    # Create and run the assistant
+    jarvis = JARVISAssistant()
+    jarvis.run()
